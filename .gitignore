@@ -1,0 +1,6 @@
+ios/build/
+ios/SnowRush.xcodeproj/
+ios/dist/
+ios/build.log
+*.xcuserdatad
+.DS_Store
