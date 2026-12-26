@@ -1,9 +1,13 @@
 import UIKit
 import WebKit
 
-/// 全屏 WKWebView 宿主：加载随包内置的 web/index.html（单文件《雪境狂飙 SNOWRUSH》写实版）。
+/// 全屏 WKWebView 宿主：加载随包内置的 index.html（单文件《雪境狂飙 SNOWRUSH》写实版）。
 /// 横屏、隐藏状态栏与 Home 指示条、禁止滚动/回弹/长按预览，触控控件带轻震动反馈，
-/// 注入脚本把 JS 报错回传到 Xcode 控制台。
+/// 注入脚本把 JS 报错回传到系统日志。
+///
+/// 注意：这里**只能**用公开 API。此前用 KVC 给 WKPreferences 设 `allowUniversalAccessFromFileURLs`
+/// 会在启动瞬间抛 NSUnknownKeyException（该键属于 WKWebViewConfiguration，不在 WKPreferences 上），
+/// 导致点开就闪退；单文件 HTML 不需要任何跨源 file:// 权限，已全部移除。
 final class GameViewController: UIViewController, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate {
     private var webView: WKWebView!
     private var loadFailedOnce = false
@@ -16,10 +20,9 @@ final class GameViewController: UIViewController, WKScriptMessageHandler, WKNavi
         cfg.allowsInlineMediaPlayback = true
         cfg.mediaTypesRequiringUserActionForPlayback = []
         cfg.suppressesIncrementalRendering = false
-        cfg.preferences.javaScriptEnabled = true
-        // 允许 file:// 页面读取同目录资源（单文件本身无外链，保险起见）
-        cfg.preferences.setValue(true, forKey: "allowFileAccessFromFileURLs")
-        cfg.preferences.setValue(true, forKey: "allowUniversalAccessFromFileURLs")
+        if #available(iOS 16.0, *) {
+            cfg.preferences.isElementFullscreenEnabled = false
+        }
         let ucc = WKUserContentController()
         ucc.add(self, name: "sr")
         ucc.addUserScript(WKUserScript(source: Self.bootstrapJS,
@@ -43,13 +46,8 @@ final class GameViewController: UIViewController, WKScriptMessageHandler, WKNavi
         webView.scrollView.showsVerticalScrollIndicator = false
         webView.scrollView.contentInsetAdjustmentBehavior = .never
         webView.scrollView.pinchGestureRecognizer?.isEnabled = false
-        // 自己实现双击/捏合拦截，避免触控按钮被缩放或选中
-        if #available(iOS 16.0, *) {
-            webView.configuration.preferences.isElementFullscreenEnabled = false
-        }
         view.addSubview(webView)
 
-        // iOS 15+ 后台音频/手势：WebAudio 由页面内「开始滑行」点击触发，满足自动播放策略
         loadGame()
     }
 
@@ -64,8 +62,22 @@ final class GameViewController: UIViewController, WKScriptMessageHandler, WKNavi
         } else if let url = Bundle.main.url(forResource: "index", withExtension: "html") {
             webView.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
         } else {
-            NSLog("[SnowRush] bundle 中找不到 web/index.html")
+            NSLog("[SnowRush] bundle 中找不到 index.html，列出 bundle 根目录：%@",
+                  String(describing: Bundle.main.resourcePath))
+            showError("找不到内置的 index.html")
         }
+    }
+
+    /// 出错时也别给用户留黑屏：直接加载一段内联错误提示（同时打到日志）。
+    private func showError(_ message: String) {
+        let html = """
+        <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
+        <style>html,body{margin:0;height:100%;background:#0b1320;color:#e8f1ff;
+        font:16px -apple-system,sans-serif;display:flex;align-items:center;justify-content:center;text-align:center}</style></head>
+        <body><div><h2>雪境狂飙 · 启动失败</h2><p>\(message)</p>
+        <p style="opacity:.6">请截图这行字反馈：v1.1 build2 · iOS \(UIDevice.current.systemVersion)</p></div></body></html>
+        """
+        webView.loadHTMLString(html, baseURL: nil)
     }
 
     // MARK: 系统外观
@@ -111,7 +123,16 @@ final class GameViewController: UIViewController, WKScriptMessageHandler, WKNavi
         if !loadFailedOnce {
             loadFailedOnce = true
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in self?.loadGame() }
+        } else {
+            showError("页面加载失败：\(error.localizedDescription)")
         }
+    }
+
+    /// WebContent 进程被系统内存回收（例如刚启动画质档过重）时，自动回到主界面重新加载，而不是留白屏。
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        NSLog("[SnowRush] WebContent process terminated, reloading")
+        loadFailedOnce = false
+        loadGame()
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
@@ -153,7 +174,7 @@ final class GameViewController: UIViewController, WKScriptMessageHandler, WKNavi
       document.addEventListener('dblclick', function (e) { e.preventDefault(); }, { passive: false });
       document.addEventListener('contextmenu', function (e) { e.preventDefault(); }, { passive: false });
 
-      // JS 报错回传 Xcode 控制台
+      // JS 报错回传系统日志
       window.addEventListener('error', function (e) {
         post({ t: 'err', m: (e.message || 'error') + ' @' + (e.filename || '') + ':' + (e.lineno || 0) });
       });
